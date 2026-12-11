@@ -1,11 +1,11 @@
 // =====================================================================
-// FinanSync Pro - Service Worker (v4)
-// - Rutas relativas (compatible GitHub Pages)
-// - skipWaiting + clients.claim (actualización inmediata)
+// FinanSync Pro - Service Worker (v5)
+// - Network-first para navegación (HTML) → ves cambios al instante
+// - Cache-first para íconos/manifest
 // - Ignora script.google.com (CORS de Apps Script)
 // =====================================================================
 
-const CACHE_NAME = 'finansync-v4';
+const CACHE_NAME = 'finansync-v5';
 const urlsToCache = [
   './',
   './index.html',
@@ -14,15 +14,13 @@ const urlsToCache = [
   './icon-512.png'
 ];
 
-// Instalar: cachear recursos y forzar activación inmediata
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(urlsToCache))
   );
-  self.skipWaiting(); // Activa este SW sin esperar a que se cierren las pestañas
+  self.skipWaiting();
 });
 
-// Activar: limpiar cachés viejas y tomar control de las pestañas abiertas
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     Promise.all([
@@ -32,27 +30,34 @@ self.addEventListener('activate', (event) => {
               .map((key) => caches.delete(key))
         )
       ),
-      self.clients.claim() // Toma control de las pestañas ya abiertas
+      self.clients.claim()
     ])
   );
 });
 
-// Fetch: ignorar Apps Script, cache-first para el resto
 self.addEventListener('fetch', (event) => {
-  // Ignorar peticiones a Google Apps Script (deja que el navegador maneje CORS)
-  if (event.request.url.includes('script.google.com')) {
-    return; // No llamamos respondWith → va directo a la red
-  }
+  // Ignorar Apps Script
+  if (event.request.url.includes('script.google.com')) return;
+  if (event.request.method !== 'GET') return;
 
-  // Solo manejar GET (los POST no se cachean)
-  if (event.request.method !== 'GET') {
+  // Network-first para navegación (HTML)
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request).then((response) => {
+        const clone = response.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        return response;
+      }).catch(() =>
+        caches.match(event.request).then(r => r || caches.match('./index.html'))
+      )
+    );
     return;
   }
 
+  // Cache-first para el resto
   event.respondWith(
     caches.match(event.request).then((response) => {
       return response || fetch(event.request).then((networkResponse) => {
-        // Opcional: cachear nuevas respuestas para futuras visitas
         if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
           const clone = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
@@ -60,10 +65,7 @@ self.addEventListener('fetch', (event) => {
         return networkResponse;
       });
     }).catch(() => {
-      // Fallback offline para navegación
-      if (event.request.mode === 'navigate') {
-        return caches.match('./index.html');
-      }
+      if (event.request.mode === 'navigate') return caches.match('./index.html');
     })
   );
 });

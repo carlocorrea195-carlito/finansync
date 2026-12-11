@@ -16,6 +16,17 @@
     <div id="root"></div>
 
     <script type="text/babel">
+        // ============ CONSTANTES ============
+        const PERSONAL_TAGS = ['Yape Carlo', 'Efectivo Carlo', 'Yape Kelly', 'Efectivo Kelly', 'Otros'];
+        const PERSONAL_TAG_CONFIG = [
+            { name: 'Yape Carlo',    color: 'bg-purple-600', text: 'text-purple-50' },
+            { name: 'Efectivo Carlo',color: 'bg-lime-500',   text: 'text-slate-950' },
+            { name: 'Yape Kelly',    color: 'bg-purple-700', text: 'text-purple-50' },
+            { name: 'Efectivo Kelly',color: 'bg-emerald-600',text: 'text-emerald-50' },
+            { name: 'Otros',         color: 'bg-slate-600',  text: 'text-slate-100' }
+        ];
+        const OLD_PERSONAL_COST_CENTERS = ['Hogar', 'Personal', 'Familia', 'Ahorro', 'Ocio'];
+
         const DEFAULT_ENTITIES = [
             { id: 1, name: 'Personal', code: 'PR', ruc: 'N/A', reason: 'Finanzas Personales', driveFolderUrl: '', syncEnabled: true },
             { id: 2, name: 'Soluciones Velcal', code: 'SV', ruc: '20601234561', reason: 'Soluciones Velcal S.A.C.', driveFolderUrl: '', syncEnabled: true },
@@ -29,9 +40,16 @@
         };
 
         const DEFAULT_COST_CENTERS_BY_ENTITY = {
-            'Personal': ['Hogar', 'Personal', 'Familia', 'Ahorro', 'Ocio'],
+            'Personal': [...PERSONAL_TAGS],
             'Soluciones Velcal': ['Operaciones & Logística', 'Mantenimiento & Flota', 'Personal & Planilla', 'Administración General'],
             'Transportes Logística S.A.C.': ['Operaciones & Logística', 'Mantenimiento & Flota', 'Personal & Planilla', 'Administración General']
+        };
+
+        const toLocalDateStr = (date) => {
+            const y = date.getFullYear();
+            const m = String(date.getMonth() + 1).padStart(2, '0');
+            const d = String(date.getDate()).padStart(2, '0');
+            return `${y}-${m}-${d}`;
         };
 
         const migrateCategories = (stored, entities) => {
@@ -43,14 +61,27 @@
             }
             return stored;
         };
+
         const migrateCostCenters = (stored, entities) => {
             if (!stored) return DEFAULT_COST_CENTERS_BY_ENTITY;
             if (Array.isArray(stored)) {
                 const migrated = {};
                 entities.forEach(e => { migrated[e.name] = [...stored]; });
+                if (migrated['Personal']) migrated['Personal'] = [...PERSONAL_TAGS];
                 return migrated;
             }
-            return stored;
+            const result = { ...stored };
+            // Migración: Personal debe tener las 5 etiquetas
+            if (result['Personal']) {
+                const list = result['Personal'];
+                const isOldDefault = list.length === OLD_PERSONAL_COST_CENTERS.length &&
+                    OLD_PERSONAL_COST_CENTERS.every(cc => list.includes(cc));
+                const hasAnyTag = list.some(cc => PERSONAL_TAGS.includes(cc));
+                if (isOldDefault || !hasAnyTag) {
+                    result['Personal'] = [...PERSONAL_TAGS];
+                }
+            }
+            return result;
         };
 
         const loadLS = (key, fallback) => {
@@ -79,6 +110,11 @@
             return Object.entries(map).sort((a, b) => b[1] - a[1]);
         };
 
+        const getDaysUntilSunday = () => {
+            const day = new Date().getDay(); // 0=Dom
+            return day === 0 ? 1 : 8 - day;
+        };
+
         function App() {
             const [tab, setTab] = React.useState('resumen');
             const [showModal, setShowModal] = React.useState(false);
@@ -86,6 +122,15 @@
             const [filterType, setFilterType] = React.useState('Todos');
             const [filterCategory, setFilterCategory] = React.useState('Todas');
             const [showAnulados, setShowAnulados] = React.useState(false);
+
+            // Rango de fechas para Indicadores
+            const [reportStart, setReportStart] = React.useState(() => {
+                const d = new Date(); d.setDate(1); return toLocalDateStr(d);
+            });
+            const [reportEnd, setReportEnd] = React.useState(() => toLocalDateStr(new Date()));
+
+            // Días para gasto diario personal
+            const [dailyDays, setDailyDays] = React.useState(() => getDaysUntilSunday());
 
             const [entities, setEntities] = React.useState(() => loadLS('finansync_entities', DEFAULT_ENTITIES));
             const [activeEntity, setActiveEntity] = React.useState(() => {
@@ -433,19 +478,7 @@
                 reader.readAsText(file);
             };
 
-            const filteredTx = transactions.filter(t => {
-                const matchEntity = t.entity === activeEntity;
-                const matchType = filterType === 'Todos' || (filterType === 'Ingresos' && t.type === 'ingreso') || (filterType === 'Gastos' && t.type === 'gasto');
-                const matchCat = filterCategory === 'Todas' || t.category === filterCategory;
-                const matchAnulado = showAnulados || t.estado !== 'Anulado';
-                return matchEntity && matchType && matchCat && matchAnulado;
-            });
-
-            const entityFilteredTx = transactions.filter(t => t.estado === 'Activo' && t.entity === activeEntity);
-            const totalIngresos = entityFilteredTx.filter(t => t.type === 'ingreso').reduce((s, t) => s + t.amount, 0);
-            const totalGastos = entityFilteredTx.filter(t => t.type === 'gasto').reduce((s, t) => s + t.amount, 0);
-            const balance = totalIngresos - totalGastos;
-
+            // ============ CÁLCULOS GENERALES ============
             const now = new Date();
             const currentYear = now.getFullYear();
             const currentMonthIdx = now.getMonth();
@@ -457,26 +490,52 @@
                 if (parts.length < 2) return false;
                 return parseInt(parts[0]) === currentYear && (parseInt(parts[1]) - 1) === currentMonthIdx;
             };
+
+            const entityFilteredTx = transactions.filter(t => t.estado === 'Activo' && t.entity === activeEntity);
+            const totalIngresos = entityFilteredTx.filter(t => t.type === 'ingreso').reduce((s, t) => s + t.amount, 0);
+            const totalGastos = entityFilteredTx.filter(t => t.type === 'gasto').reduce((s, t) => s + t.amount, 0);
+            const balance = totalIngresos - totalGastos;
+
             const currentMonthTx = entityFilteredTx.filter(t => isCurrentMonth(t.date));
             const monthlyIngresos = currentMonthTx.filter(t => t.type === 'ingreso').reduce((s, t) => s + t.amount, 0);
             const monthlyGastos = currentMonthTx.filter(t => t.type === 'gasto').reduce((s, t) => s + t.amount, 0);
-            const balanceMes = monthlyIngresos - monthlyGastos;
 
-            const chartMaxValue = Math.max(monthlyIngresos, monthlyGastos, 1);
-            const chartMaxHeight = 160;
-            const ventasHeight = (monthlyIngresos / chartMaxValue) * chartMaxHeight;
-            const comprasHeight = (monthlyGastos / chartMaxValue) * chartMaxHeight;
-            const margenOperativo = monthlyIngresos > 0 ? ((monthlyIngresos - monthlyGastos) / monthlyIngresos) * 100 : 0;
+            // ============ BOLSILLOS PERSONALES ============
+            const personalBalances = PERSONAL_TAGS.reduce((acc, tag) => {
+                acc[tag] = transactions
+                    .filter(t => t.entity === 'Personal' && t.costCenter === tag && t.estado === 'Activo')
+                    .reduce((sum, t) => sum + (t.type === 'ingreso' ? t.amount : -t.amount), 0);
+                return acc;
+            }, {});
+            const personalTotal = PERSONAL_TAGS.reduce((s, tag) => s + personalBalances[tag], 0);
+            const displayBalance = activeEntity === 'Personal' ? personalTotal : balance;
 
-            const gastosDelMes = currentMonthTx.filter(t => t.type === 'gasto');
-            const ingresosDelMes = currentMonthTx.filter(t => t.type === 'ingreso');
-            const gastosPorCategoria = groupAndSum(gastosDelMes, 'category');
-            const ingresosPorCategoria = groupAndSum(ingresosDelMes, 'category');
-            const movsPorCentroCosto = groupAndSum(currentMonthTx, 'costCenter');
+            const daysForCalc = Math.max(1, Number(dailyDays) || 1);
+            const dailySpend = personalTotal / daysForCalc;
+
+            // ============ REPORTE POR RANGO (INDICADORES) ============
+            const reportTx = transactions.filter(t => {
+                const matchEntity = t.entity === activeEntity;
+                const matchDate = t.date >= reportStart && t.date <= reportEnd;
+                return matchEntity && matchDate && t.estado === 'Activo';
+            });
+            const reportIngresosArr = reportTx.filter(t => t.type === 'ingreso');
+            const reportGastosArr = reportTx.filter(t => t.type === 'gasto');
+            const reportTotalIngresos = reportIngresosArr.reduce((s, t) => s + t.amount, 0);
+            const reportTotalGastos = reportGastosArr.reduce((s, t) => s + t.amount, 0);
+            const reportBalance = reportTotalIngresos - reportTotalGastos;
+            const reportMargen = reportTotalIngresos > 0 ? (reportBalance / reportTotalIngresos) * 100 : 0;
+            const reportGastosPorCategoria = groupAndSum(reportGastosArr, 'category');
+            const reportIngresosPorCategoria = groupAndSum(reportIngresosArr, 'category');
+            const reportMovsPorCentroCosto = groupAndSum(reportTx, 'costCenter');
+
+            const reportChartMax = Math.max(reportTotalIngresos, reportTotalGastos, 1);
+            const reportChartMaxHeight = 160;
+            const reportVentasHeight = (reportTotalIngresos / reportChartMax) * reportChartMaxHeight;
+            const reportComprasHeight = (reportTotalGastos / reportChartMax) * reportChartMaxHeight;
 
             const fmt = (n) => n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-            // ✅ BarChartH corregido: monto FUERA de la barra, a la derecha, blanco, alineado a la derecha
             const BarChartH = ({ data, colorClass, emptyMsg }) => {
                 if (!data || data.length === 0) return <p className="text-xs text-slate-500 py-6 text-center">{emptyMsg}</p>;
                 const max = Math.max(...data.map(d => d[1]), 1);
@@ -494,6 +553,20 @@
                     </div>
                 );
             };
+
+            // ============ HISTORIAL ORDENADO (DESCENDENTE) ============
+            const filteredTx = transactions
+                .filter(t => {
+                    const matchEntity = t.entity === activeEntity;
+                    const matchType = filterType === 'Todos' || (filterType === 'Ingresos' && t.type === 'ingreso') || (filterType === 'Gastos' && t.type === 'gasto');
+                    const matchCat = filterCategory === 'Todas' || t.category === filterCategory;
+                    const matchAnulado = showAnulados || t.estado !== 'Anulado';
+                    return matchEntity && matchType && matchCat && matchAnulado;
+                })
+                .sort((a, b) => {
+                    if (b.date !== a.date) return b.date.localeCompare(a.date);
+                    return b.id.localeCompare(a.id);
+                });
 
             return (
                 <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
@@ -543,7 +616,7 @@
                                     <div className="flex justify-between items-center">
                                         <div>
                                             <p className="text-slate-400 text-xs uppercase tracking-wider font-semibold">Balance Disponible ({activeEntity})</p>
-                                            <h2 className="text-3xl font-extrabold text-emerald-400 mt-1">S/. {fmt(balance)}</h2>
+                                            <h2 className="text-3xl font-extrabold text-emerald-400 mt-1">S/. {fmt(displayBalance)}</h2>
                                         </div>
                                     </div>
                                     <div className="grid grid-cols-2 gap-4">
@@ -551,6 +624,47 @@
                                         <button onClick={() => openRegisterModal('gasto')} className="bg-rose-600 hover:bg-rose-500 text-white font-bold py-3.5 px-4 rounded-xl flex items-center justify-center gap-2 transition shadow-lg text-sm"><span className="text-lg">－</span> Registrar Gasto</button>
                                     </div>
                                 </div>
+
+                                {/* BOLSILLOS PERSONALES — solo Personal */}
+                                {activeEntity === 'Personal' && (
+                                    <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800 space-y-4">
+                                        <div className="flex justify-between items-center flex-wrap gap-2">
+                                            <h3 className="font-bold text-sm text-slate-100">Bolsillos Personales</h3>
+                                            <span className="text-xs text-slate-400">Total: <strong className="text-emerald-400">S/. {fmt(personalTotal)}</strong></span>
+                                        </div>
+                                        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                                            {PERSONAL_TAG_CONFIG.map(tag => (
+                                                <div key={tag.name} className={`${tag.color} p-4 rounded-xl shadow-lg`}>
+                                                    <p className={`text-xs font-semibold ${tag.text} opacity-90`}>{tag.name}</p>
+                                                    <p className={`text-lg font-extrabold mt-1 ${tag.text}`}>S/. {fmt(personalBalances[tag.name])}</p>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* GASTO DIARIO HASTA EL DOMINGO — solo Personal */}
+                                {activeEntity === 'Personal' && (
+                                    <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800 space-y-3">
+                                        <div className="flex justify-between items-center gap-3 flex-wrap">
+                                            <div>
+                                                <p className="text-slate-400 text-xs font-semibold">Puedes gastar por día hasta el domingo</p>
+                                                <h3 className="text-2xl font-bold text-amber-400 mt-1">S/. {fmt(dailySpend)}</h3>
+                                            </div>
+                                            <div className="text-right">
+                                                <label className="text-xs text-slate-400 block mb-1">Días</label>
+                                                <input
+                                                    type="number" min="1"
+                                                    value={dailyDays}
+                                                    onChange={e => setDailyDays(e.target.value)}
+                                                    className="w-20 bg-slate-950 border border-slate-800 p-1.5 rounded text-xs text-center"
+                                                />
+                                            </div>
+                                        </div>
+                                        <p className="text-[10px] text-slate-500">Saldo total personal S/. {fmt(personalTotal)} ÷ {daysForCalc} día(s)</p>
+                                    </div>
+                                )}
+
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800">
                                         <p className="text-slate-400 text-xs font-semibold">Ingresos del Mes</p>
@@ -569,63 +683,70 @@
 
                         {tab === 'indicadores' && (
                             <div className="space-y-6">
-                                <div>
-                                    <h2 className="text-xl font-bold">Indicadores Financieros (KPIs) — {activeEntity}</h2>
-                                    <p className="text-xs text-slate-400">Datos de {currentMonthName} {currentYear}</p>
+                                <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                                    <div>
+                                        <h2 className="text-xl font-bold">Indicadores Financieros (KPIs) — {activeEntity}</h2>
+                                        <p className="text-xs text-slate-400">Periodo: {reportStart} al {reportEnd}</p>
+                                    </div>
+                                    <div className="flex items-center gap-2 bg-slate-950 p-1 rounded-lg border border-slate-800">
+                                        <input type="date" value={reportStart} onChange={e => setReportStart(e.target.value)} className="bg-transparent text-xs p-1 outline-none text-slate-200" />
+                                        <span className="text-slate-500 text-xs">a</span>
+                                        <input type="date" value={reportEnd} onChange={e => setReportEnd(e.target.value)} className="bg-transparent text-xs p-1 outline-none text-slate-200" />
+                                    </div>
                                 </div>
                                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                                     <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800">
-                                        <p className="text-slate-400 text-xs">Ingresos del Mes</p>
-                                        <h3 className="text-2xl font-bold text-emerald-400 mt-1">S/. {fmt(monthlyIngresos)}</h3>
-                                        <p className="text-[10px] text-slate-500 mt-1">{currentMonthName} {currentYear}</p>
+                                        <p className="text-slate-400 text-xs">Ingresos del Periodo</p>
+                                        <h3 className="text-2xl font-bold text-emerald-400 mt-1">S/. {fmt(reportTotalIngresos)}</h3>
+                                        <p className="text-[10px] text-slate-500 mt-1">{reportIngresosArr.length} movimiento(s)</p>
                                     </div>
                                     <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800">
-                                        <p className="text-slate-400 text-xs">Gastos del Mes</p>
-                                        <h3 className="text-2xl font-bold text-rose-400 mt-1">S/. {fmt(monthlyGastos)}</h3>
-                                        <p className="text-[10px] text-slate-500 mt-1">{currentMonthName} {currentYear}</p>
+                                        <p className="text-slate-400 text-xs">Gastos del Periodo</p>
+                                        <h3 className="text-2xl font-bold text-rose-400 mt-1">S/. {fmt(reportTotalGastos)}</h3>
+                                        <p className="text-[10px] text-slate-500 mt-1">{reportGastosArr.length} movimiento(s)</p>
                                     </div>
                                     <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800">
                                         <p className="text-slate-400 text-xs">Margen Operativo</p>
-                                        <h3 className={`text-2xl font-bold mt-1 ${margenOperativo >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{margenOperativo.toFixed(1)}%</h3>
+                                        <h3 className={`text-2xl font-bold mt-1 ${reportMargen >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{reportMargen.toFixed(1)}%</h3>
                                         <p className="text-[10px] text-slate-500 mt-1">(Ingresos − Gastos) / Ingresos</p>
                                     </div>
                                     <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800">
-                                        <p className="text-slate-400 text-xs">Balance del Mes</p>
-                                        <h3 className={`text-2xl font-bold mt-1 ${balanceMes >= 0 ? 'text-blue-400' : 'text-rose-400'}`}>S/. {fmt(balanceMes)}</h3>
-                                        <p className="text-[10px] text-slate-500 mt-1">{currentMonthTx.length} movimiento(s)</p>
+                                        <p className="text-slate-400 text-xs">Balance del Periodo</p>
+                                        <h3 className={`text-2xl font-bold mt-1 ${reportBalance >= 0 ? 'text-blue-400' : 'text-rose-400'}`}>S/. {fmt(reportBalance)}</h3>
+                                        <p className="text-[10px] text-slate-500 mt-1">{reportTx.length} movimiento(s)</p>
                                     </div>
                                 </div>
 
                                 <div className="bg-slate-900 p-6 rounded-2xl border border-slate-800 space-y-4">
                                     <div className="flex justify-between items-center flex-wrap gap-2">
                                         <div>
-                                            <h3 className="font-bold text-sm">Ventas vs Compras — {currentMonthName} {currentYear}</h3>
-                                            <p className="text-xs text-slate-400">Comparativo del mes actual</p>
+                                            <h3 className="font-bold text-sm">Ventas vs Compras — {reportStart} al {reportEnd}</h3>
+                                            <p className="text-xs text-slate-400">Comparativo del periodo seleccionado</p>
                                         </div>
                                         <span className="bg-slate-950 text-slate-300 text-[11px] px-2.5 py-1 rounded-lg border border-slate-800">{activeEntity}</span>
                                     </div>
-                                    {monthlyIngresos === 0 && monthlyGastos === 0 ? (
+                                    {reportTotalIngresos === 0 && reportTotalGastos === 0 ? (
                                         <div className="flex flex-col items-center justify-center py-12 text-slate-500">
                                             <span className="text-4xl mb-2">📊</span>
-                                            <p className="text-sm text-center">Sin movimientos registrados en {currentMonthName} {currentYear}.</p>
+                                            <p className="text-sm text-center">Sin movimientos registrados en el periodo.</p>
                                         </div>
                                     ) : (
                                         <>
                                             <div className="h-64 flex items-end justify-around gap-6 border-b border-slate-800 pb-2 pt-4">
                                                 <div className="flex flex-col items-center gap-2 flex-1 max-w-[140px]">
-                                                    <span className="text-xs font-bold text-emerald-400 whitespace-nowrap">S/. {fmt(monthlyIngresos)}</span>
-                                                    <div className="w-16 md:w-24 bg-gradient-to-t from-emerald-600 to-emerald-400 rounded-t-lg transition-all duration-500 shadow-lg shadow-emerald-900/30" style={{ height: `${Math.max(ventasHeight, monthlyIngresos > 0 ? 8 : 0)}px` }}></div>
+                                                    <span className="text-xs font-bold text-emerald-400 whitespace-nowrap">S/. {fmt(reportTotalIngresos)}</span>
+                                                    <div className="w-16 md:w-24 bg-gradient-to-t from-emerald-600 to-emerald-400 rounded-t-lg transition-all duration-500 shadow-lg shadow-emerald-900/30" style={{ height: `${Math.max(reportVentasHeight, reportTotalIngresos > 0 ? 8 : 0)}px` }}></div>
                                                     <span className="text-xs text-slate-300 font-bold">Ventas</span>
                                                 </div>
                                                 <div className="flex flex-col items-center gap-2 flex-1 max-w-[140px]">
-                                                    <span className="text-xs font-bold text-rose-400 whitespace-nowrap">S/. {fmt(monthlyGastos)}</span>
-                                                    <div className="w-16 md:w-24 bg-gradient-to-t from-rose-600 to-rose-400 rounded-t-lg transition-all duration-500 shadow-lg shadow-rose-900/30" style={{ height: `${Math.max(comprasHeight, monthlyGastos > 0 ? 8 : 0)}px` }}></div>
+                                                    <span className="text-xs font-bold text-rose-400 whitespace-nowrap">S/. {fmt(reportTotalGastos)}</span>
+                                                    <div className="w-16 md:w-24 bg-gradient-to-t from-rose-600 to-rose-400 rounded-t-lg transition-all duration-500 shadow-lg shadow-rose-900/30" style={{ height: `${Math.max(reportComprasHeight, reportTotalGastos > 0 ? 8 : 0)}px` }}></div>
                                                     <span className="text-xs text-slate-300 font-bold">Compras</span>
                                                 </div>
                                             </div>
                                             <div className="flex justify-between items-center text-xs text-slate-400 pt-2 border-t border-slate-800 flex-wrap gap-2">
-                                                <span>Diferencia: <span className={balanceMes >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>S/. {fmt(balanceMes)}</span></span>
-                                                <span>{currentMonthTx.length} movimiento(s) este mes</span>
+                                                <span>Diferencia: <span className={reportBalance >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>S/. {fmt(reportBalance)}</span></span>
+                                                <span>{reportTx.length} movimiento(s) en el periodo</span>
                                             </div>
                                         </>
                                     )}
@@ -634,34 +755,34 @@
                                 <div className="bg-slate-900 p-6 rounded-2xl border border-slate-800 space-y-3">
                                     <div className="flex justify-between items-center flex-wrap gap-2">
                                         <div>
-                                            <h3 className="font-bold text-sm">Gastos por Categoría — {currentMonthName} {currentYear}</h3>
-                                            <p className="text-xs text-slate-400">Distribución de egresos del mes</p>
+                                            <h3 className="font-bold text-sm">Gastos por Categoría — {reportStart} al {reportEnd}</h3>
+                                            <p className="text-xs text-slate-400">Distribución de egresos del periodo</p>
                                         </div>
-                                        <span className="bg-slate-950 text-rose-400 text-[11px] px-2.5 py-1 rounded-lg border border-rose-900/40">{gastosPorCategoria.length} categoría(s)</span>
+                                        <span className="bg-slate-950 text-rose-400 text-[11px] px-2.5 py-1 rounded-lg border border-rose-900/40">{reportGastosPorCategoria.length} categoría(s)</span>
                                     </div>
-                                    <BarChartH data={gastosPorCategoria} colorClass="bg-rose-500" emptyMsg={`Sin gastos registrados en ${currentMonthName} ${currentYear}.`} />
+                                    <BarChartH data={reportGastosPorCategoria} colorClass="bg-rose-500" emptyMsg="Sin gastos registrados en el periodo." />
                                 </div>
 
                                 <div className="bg-slate-900 p-6 rounded-2xl border border-slate-800 space-y-3">
                                     <div className="flex justify-between items-center flex-wrap gap-2">
                                         <div>
-                                            <h3 className="font-bold text-sm">Ingresos por Categoría — {currentMonthName} {currentYear}</h3>
-                                            <p className="text-xs text-slate-400">Distribución de ingresos del mes</p>
+                                            <h3 className="font-bold text-sm">Ingresos por Categoría — {reportStart} al {reportEnd}</h3>
+                                            <p className="text-xs text-slate-400">Distribución de ingresos del periodo</p>
                                         </div>
-                                        <span className="bg-slate-950 text-emerald-400 text-[11px] px-2.5 py-1 rounded-lg border border-emerald-900/40">{ingresosPorCategoria.length} categoría(s)</span>
+                                        <span className="bg-slate-950 text-emerald-400 text-[11px] px-2.5 py-1 rounded-lg border border-emerald-900/40">{reportIngresosPorCategoria.length} categoría(s)</span>
                                     </div>
-                                    <BarChartH data={ingresosPorCategoria} colorClass="bg-emerald-500" emptyMsg={`Sin ingresos registrados en ${currentMonthName} ${currentYear}.`} />
+                                    <BarChartH data={reportIngresosPorCategoria} colorClass="bg-emerald-500" emptyMsg="Sin ingresos registrados en el periodo." />
                                 </div>
 
                                 <div className="bg-slate-900 p-6 rounded-2xl border border-slate-800 space-y-3">
                                     <div className="flex justify-between items-center flex-wrap gap-2">
                                         <div>
-                                            <h3 className="font-bold text-sm">Movimientos por Centro de Costo — {currentMonthName} {currentYear}</h3>
+                                            <h3 className="font-bold text-sm">Movimientos por Centro de Costo — {reportStart} al {reportEnd}</h3>
                                             <p className="text-xs text-slate-400">Ingresos + gastos agrupados por centro</p>
                                         </div>
-                                        <span className="bg-slate-950 text-blue-400 text-[11px] px-2.5 py-1 rounded-lg border border-blue-900/40">{movsPorCentroCosto.length} centro(s)</span>
+                                        <span className="bg-slate-950 text-blue-400 text-[11px] px-2.5 py-1 rounded-lg border border-blue-900/40">{reportMovsPorCentroCosto.length} centro(s)</span>
                                     </div>
-                                    <BarChartH data={movsPorCentroCosto} colorClass="bg-blue-500" emptyMsg={`Sin movimientos por centro de costo en ${currentMonthName} ${currentYear}.`} />
+                                    <BarChartH data={reportMovsPorCentroCosto} colorClass="bg-blue-500" emptyMsg="Sin movimientos por centro de costo en el periodo." />
                                 </div>
                             </div>
                         )}
