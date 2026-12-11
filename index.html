@@ -19,11 +19,11 @@
         // ============ CONSTANTES ============
         const PERSONAL_TAGS = ['Yape Carlo', 'Efectivo Carlo', 'Yape Kelly', 'Efectivo Kelly', 'Otros'];
         const PERSONAL_TAG_CONFIG = [
-            { name: 'Yape Carlo',    color: 'bg-purple-600', text: 'text-purple-50' },
-            { name: 'Efectivo Carlo',color: 'bg-lime-500',   text: 'text-slate-950' },
-            { name: 'Yape Kelly',    color: 'bg-purple-700', text: 'text-purple-50' },
-            { name: 'Efectivo Kelly',color: 'bg-emerald-600',text: 'text-emerald-50' },
-            { name: 'Otros',         color: 'bg-slate-600',  text: 'text-slate-100' }
+            { name: 'Yape Carlo',     color: 'bg-purple-600', text: 'text-purple-50' },
+            { name: 'Efectivo Carlo', color: 'bg-lime-500',   text: 'text-slate-950' },
+            { name: 'Yape Kelly',     color: 'bg-purple-700', text: 'text-purple-50' },
+            { name: 'Efectivo Kelly', color: 'bg-emerald-600',text: 'text-emerald-50' },
+            { name: 'Otros',          color: 'bg-slate-600',  text: 'text-slate-100' }
         ];
         const OLD_PERSONAL_COST_CENTERS = ['Hogar', 'Personal', 'Familia', 'Ahorro', 'Ocio'];
 
@@ -52,6 +52,24 @@
             return `${y}-${m}-${d}`;
         };
 
+        // Normaliza una transacción: estado por defecto + centro de costo canónico para Personal
+        const normalizeTx = (t) => {
+            const estado = t.estado || 'Activo';
+            let costCenter = t.costCenter;
+            if (t.entity === 'Personal') {
+                const norm = String(costCenter || '').trim().toLowerCase();
+                const canonical = PERSONAL_TAGS.find(tag => tag.toLowerCase() === norm);
+                if (canonical) {
+                    costCenter = canonical;
+                } else if (OLD_PERSONAL_COST_CENTERS.some(cc => cc.toLowerCase() === norm)) {
+                    costCenter = 'Otros';
+                }
+            }
+            return { ...t, estado, costCenter };
+        };
+
+        const isActiveTx = (t) => !t.estado || t.estado === 'Activo';
+
         const migrateCategories = (stored, entities) => {
             if (!stored) return DEFAULT_CATEGORIES_BY_ENTITY;
             if (Array.isArray(stored.ingreso)) {
@@ -62,26 +80,16 @@
             return stored;
         };
 
+        // Personal SIEMPRE tiene exactamente los 5 rubros
         const migrateCostCenters = (stored, entities) => {
-            if (!stored) return DEFAULT_COST_CENTERS_BY_ENTITY;
+            if (!stored) return { ...DEFAULT_COST_CENTERS_BY_ENTITY, Personal: [...PERSONAL_TAGS] };
             if (Array.isArray(stored)) {
                 const migrated = {};
                 entities.forEach(e => { migrated[e.name] = [...stored]; });
-                if (migrated['Personal']) migrated['Personal'] = [...PERSONAL_TAGS];
+                migrated['Personal'] = [...PERSONAL_TAGS];
                 return migrated;
             }
-            const result = { ...stored };
-            // Migración: Personal debe tener las 5 etiquetas
-            if (result['Personal']) {
-                const list = result['Personal'];
-                const isOldDefault = list.length === OLD_PERSONAL_COST_CENTERS.length &&
-                    OLD_PERSONAL_COST_CENTERS.every(cc => list.includes(cc));
-                const hasAnyTag = list.some(cc => PERSONAL_TAGS.includes(cc));
-                if (isOldDefault || !hasAnyTag) {
-                    result['Personal'] = [...PERSONAL_TAGS];
-                }
-            }
-            return result;
+            return { ...stored, 'Personal': [...PERSONAL_TAGS] };
         };
 
         const loadLS = (key, fallback) => {
@@ -111,7 +119,7 @@
         };
 
         const getDaysUntilSunday = () => {
-            const day = new Date().getDay(); // 0=Dom
+            const day = new Date().getDay();
             return day === 0 ? 1 : 8 - day;
         };
 
@@ -123,13 +131,10 @@
             const [filterCategory, setFilterCategory] = React.useState('Todas');
             const [showAnulados, setShowAnulados] = React.useState(false);
 
-            // Rango de fechas para Indicadores
             const [reportStart, setReportStart] = React.useState(() => {
                 const d = new Date(); d.setDate(1); return toLocalDateStr(d);
             });
             const [reportEnd, setReportEnd] = React.useState(() => toLocalDateStr(new Date()));
-
-            // Días para gasto diario personal
             const [dailyDays, setDailyDays] = React.useState(() => getDaysUntilSunday());
 
             const [entities, setEntities] = React.useState(() => loadLS('finansync_entities', DEFAULT_ENTITIES));
@@ -138,7 +143,10 @@
                 return ents[0]?.name || 'Personal';
             });
 
-            const [transactions, setTransactions] = React.useState(() => loadLS('finansync_transactions', []));
+            const [transactions, setTransactions] = React.useState(() => {
+                const loaded = loadLS('finansync_transactions', []);
+                return loaded.map(normalizeTx);
+            });
             const [categoriesByEntity, setCategoriesByEntity] = React.useState(() => {
                 const ents = loadLS('finansync_entities', DEFAULT_ENTITIES);
                 return migrateCategories(loadLS('finansync_categories_by_entity', null), ents);
@@ -241,7 +249,7 @@
                         });
                         const data = await response.json();
                         if (data.success && Array.isArray(data.transactions)) {
-                            const cleanTx = data.transactions.map(t => ({ ...t, pendingSync: false }));
+                            const cleanTx = data.transactions.map(t => ({ ...normalizeTx(t), pendingSync: false }));
                             setTransactions(prev => [...prev.filter(t => t.entity !== ent.name), ...cleanTx]);
 
                             if (data.config && data.config.categories && data.config.costCenters) {
@@ -254,7 +262,7 @@
                                 }));
                                 setCostCentersByEntity(prev => ({
                                     ...prev,
-                                    [ent.name]: data.config.costCenters || []
+                                    [ent.name]: ent.name === 'Personal' ? [...PERSONAL_TAGS] : (data.config.costCenters || [])
                                 }));
                                 setConfigMetaByEntity(prev => ({
                                     ...prev,
@@ -316,20 +324,20 @@
                 if (!formAmount || !formNote) return;
                 const now = new Date().toISOString();
                 if (editingId) {
-                    setTransactions(transactions.map(t => t.id === editingId ? {
+                    setTransactions(transactions.map(t => t.id === editingId ? normalizeTx({
                         ...t, type: formType, entity: formEntity, amount: parseFloat(formAmount), currency: formCurrency,
                         category: formCategory, costCenter: formCostCenter, date: formDate, note: formNote,
                         hasSustento: formHasSustento, sustentoFile: formFileName || t.sustentoFile,
-                        ultimaModificacion: now, modificado: 'Sí', origen: 'App', pendingSync: true
-                    } : t));
+                        ultimaModificacion: now, modificado: 'Sí', origen: 'App', estado: t.estado || 'Activo', pendingSync: true
+                    }) : t));
                 } else {
-                    setTransactions([{
+                    setTransactions([normalizeTx({
                         id: generateReadableId(formType, transactions), type: formType, entity: formEntity,
                         amount: parseFloat(formAmount), currency: formCurrency, category: formCategory,
                         costCenter: formCostCenter, date: formDate, note: formNote,
                         hasSustento: formHasSustento, sustentoFile: formFileName || 'Sustento_Telegram.pdf',
                         fechaCreacion: now, ultimaModificacion: null, modificado: 'No', origen: 'App', estado: 'Activo', pendingSync: true
-                    }, ...transactions]);
+                    }), ...transactions]);
                 }
                 setShowModal(false);
             };
@@ -365,6 +373,7 @@
                 touchConfig(activeEntity);
             };
             const addCostCenter = () => {
+                if (activeEntity === 'Personal') return;
                 if (!newCostCenter.trim()) return;
                 const current = costCentersByEntity[activeEntity] || [];
                 setCostCentersByEntity({ ...costCentersByEntity, [activeEntity]: [...current, newCostCenter.trim()] });
@@ -372,6 +381,7 @@
                 setNewCostCenter('');
             };
             const removeCostCenter = (cc) => {
+                if (activeEntity === 'Personal') return;
                 const current = costCentersByEntity[activeEntity] || [];
                 if (current.length <= 1) return;
                 setCostCentersByEntity({ ...costCentersByEntity, [activeEntity]: current.filter(c => c !== cc) });
@@ -432,7 +442,7 @@
                     const oldName = oldEntity ? oldEntity.name : '';
                     setEntities(entities.map(en => en.id === editingEntityId ? { ...en, name: trimmedName, code: trimmedCode, ruc: trimmedRuc, reason: trimmedReason, driveFolderUrl: entityForm.driveFolderUrl.trim(), syncEnabled: entityForm.syncEnabled } : en));
                     if (oldName && oldName !== trimmedName) {
-                        setTransactions(transactions.map(t => t.entity === oldName ? { ...t, entity: trimmedName, pendingSync: true } : t));
+                        setTransactions(transactions.map(t => t.entity === oldName ? normalizeTx({ ...t, entity: trimmedName, pendingSync: true }) : t));
                         setCategoriesByEntity(prev => { const n = { ...prev }; if (n[oldName]) { n[trimmedName] = n[oldName]; delete n[oldName]; } return n; });
                         setCostCentersByEntity(prev => { const n = { ...prev }; if (n[oldName]) { n[trimmedName] = n[oldName]; delete n[oldName]; } return n; });
                         setConfigMetaByEntity(prev => { const n = { ...prev }; if (n[oldName]) { n[trimmedName] = n[oldName]; delete n[oldName]; } return n; });
@@ -468,9 +478,9 @@
                         if (!data.transactions || !Array.isArray(data.transactions)) { alert('❌ Formato inválido.'); return; }
                         if (!window.confirm(`¿Importar backup?\n\n• ${data.transactions.length} transacciones\n• ${(data.entities || []).length} empresas\n\nSe REEMPLAZARÁN los datos actuales.`)) return;
                         if (data.entities) setEntities(data.entities);
-                        if (data.transactions) setTransactions(data.transactions.map(t => ({ ...t, pendingSync: false })));
+                        if (data.transactions) setTransactions(data.transactions.map(t => ({ ...normalizeTx(t), pendingSync: false })));
                         if (data.categoriesByEntity) setCategoriesByEntity(data.categoriesByEntity);
-                        if (data.costCentersByEntity) setCostCentersByEntity(data.costCentersByEntity);
+                        if (data.costCentersByEntity) setCostCentersByEntity(migrateCostCenters(data.costCentersByEntity, data.entities || entities));
                         if (data.configMetaByEntity) setConfigMetaByEntity(data.configMetaByEntity);
                         alert('✅ Backup importado.');
                     } catch (err) { alert('❌ Error: ' + err.message); }
@@ -491,20 +501,22 @@
                 return parseInt(parts[0]) === currentYear && (parseInt(parts[1]) - 1) === currentMonthIdx;
             };
 
-            const entityFilteredTx = transactions.filter(t => t.estado === 'Activo' && t.entity === activeEntity);
-            const totalIngresos = entityFilteredTx.filter(t => t.type === 'ingreso').reduce((s, t) => s + t.amount, 0);
-            const totalGastos = entityFilteredTx.filter(t => t.type === 'gasto').reduce((s, t) => s + t.amount, 0);
+            const entityFilteredTx = transactions.filter(t => isActiveTx(t) && t.entity === activeEntity);
+            const totalIngresos = entityFilteredTx.filter(t => t.type === 'ingreso').reduce((s, t) => s + Number(t.amount), 0);
+            const totalGastos = entityFilteredTx.filter(t => t.type === 'gasto').reduce((s, t) => s + Number(t.amount), 0);
             const balance = totalIngresos - totalGastos;
 
             const currentMonthTx = entityFilteredTx.filter(t => isCurrentMonth(t.date));
-            const monthlyIngresos = currentMonthTx.filter(t => t.type === 'ingreso').reduce((s, t) => s + t.amount, 0);
-            const monthlyGastos = currentMonthTx.filter(t => t.type === 'gasto').reduce((s, t) => s + t.amount, 0);
+            const monthlyIngresos = currentMonthTx.filter(t => t.type === 'ingreso').reduce((s, t) => s + Number(t.amount), 0);
+            const monthlyGastos = currentMonthTx.filter(t => t.type === 'gasto').reduce((s, t) => s + Number(t.amount), 0);
 
             // ============ BOLSILLOS PERSONALES ============
+            const normalizeCC = (s) => String(s || '').trim().toLowerCase();
             const personalBalances = PERSONAL_TAGS.reduce((acc, tag) => {
+                const key = normalizeCC(tag);
                 acc[tag] = transactions
-                    .filter(t => t.entity === 'Personal' && t.costCenter === tag && t.estado === 'Activo')
-                    .reduce((sum, t) => sum + (t.type === 'ingreso' ? t.amount : -t.amount), 0);
+                    .filter(t => t.entity === 'Personal' && normalizeCC(t.costCenter) === key && isActiveTx(t))
+                    .reduce((sum, t) => sum + (t.type === 'ingreso' ? Number(t.amount) : -Number(t.amount)), 0);
                 return acc;
             }, {});
             const personalTotal = PERSONAL_TAGS.reduce((s, tag) => s + personalBalances[tag], 0);
@@ -517,12 +529,12 @@
             const reportTx = transactions.filter(t => {
                 const matchEntity = t.entity === activeEntity;
                 const matchDate = t.date >= reportStart && t.date <= reportEnd;
-                return matchEntity && matchDate && t.estado === 'Activo';
+                return matchEntity && matchDate && isActiveTx(t);
             });
             const reportIngresosArr = reportTx.filter(t => t.type === 'ingreso');
             const reportGastosArr = reportTx.filter(t => t.type === 'gasto');
-            const reportTotalIngresos = reportIngresosArr.reduce((s, t) => s + t.amount, 0);
-            const reportTotalGastos = reportGastosArr.reduce((s, t) => s + t.amount, 0);
+            const reportTotalIngresos = reportIngresosArr.reduce((s, t) => s + Number(t.amount), 0);
+            const reportTotalGastos = reportGastosArr.reduce((s, t) => s + Number(t.amount), 0);
             const reportBalance = reportTotalIngresos - reportTotalGastos;
             const reportMargen = reportTotalIngresos > 0 ? (reportBalance / reportTotalIngresos) * 100 : 0;
             const reportGastosPorCategoria = groupAndSum(reportGastosArr, 'category');
@@ -554,7 +566,7 @@
                 );
             };
 
-            // ============ HISTORIAL ORDENADO (DESCENDENTE) ============
+            // ============ HISTORIAL ORDENADO ============
             const filteredTx = transactions
                 .filter(t => {
                     const matchEntity = t.entity === activeEntity;
@@ -565,7 +577,7 @@
                 })
                 .sort((a, b) => {
                     if (b.date !== a.date) return b.date.localeCompare(a.date);
-                    return b.id.localeCompare(a.id);
+                    return String(b.id).localeCompare(String(a.id));
                 });
 
             return (
@@ -625,7 +637,6 @@
                                     </div>
                                 </div>
 
-                                {/* BOLSILLOS PERSONALES — solo Personal */}
                                 {activeEntity === 'Personal' && (
                                     <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800 space-y-4">
                                         <div className="flex justify-between items-center flex-wrap gap-2">
@@ -643,7 +654,6 @@
                                     </div>
                                 )}
 
-                                {/* GASTO DIARIO HASTA EL DOMINGO — solo Personal */}
                                 {activeEntity === 'Personal' && (
                                     <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800 space-y-3">
                                         <div className="flex justify-between items-center gap-3 flex-wrap">
@@ -872,7 +882,7 @@
                                             <div className="flex items-center justify-between w-full md:w-auto md:justify-end gap-4 border-t md:border-t-0 border-slate-900 pt-2 md:pt-0">
                                                 <div className="text-left md:text-right">
                                                     <span className={`font-extrabold text-base block ${t.estado === 'Anulado' ? 'text-slate-500 line-through' : (t.type === 'ingreso' ? 'text-emerald-400' : 'text-rose-400')}`}>
-                                                        {t.type === 'ingreso' ? '+' : '-'} {t.currency} {t.amount.toFixed(2)}
+                                                        {t.type === 'ingreso' ? '+' : '-'} {t.currency} {Number(t.amount).toFixed(2)}
                                                     </span>
                                                     <span className="text-[10px] text-slate-500">{t.date}</span>
                                                 </div>
@@ -997,15 +1007,31 @@
                                         </div>
                                         <div className="bg-slate-950 p-4 rounded-xl border border-slate-800">
                                             <h3 className="font-semibold text-xs text-blue-400 mb-3">Centros de Costo</h3>
-                                            <div className="space-y-2 mb-4 max-h-48 overflow-y-auto">
-                                                {(activeCostCenters || []).map(cc => (
-                                                    <div key={cc} className="flex justify-between items-center bg-slate-900 px-2.5 py-1.5 rounded text-xs"><span>{cc}</span><button onClick={() => removeCostCenter(cc)} className="text-rose-400 font-bold px-1.5 hover:text-rose-300">✕</button></div>
-                                                ))}
-                                            </div>
-                                            <div className="flex gap-2">
-                                                <input type="text" placeholder="Nuevo centro..." value={newCostCenter} onChange={e => setNewCostCenter(e.target.value)} className="w-full bg-slate-900 border border-slate-800 p-1.5 rounded text-xs" />
-                                                <button onClick={addCostCenter} className="bg-blue-600 text-white px-3 py-1 rounded text-xs font-bold">+</button>
-                                            </div>
+                                            {activeEntity === 'Personal' ? (
+                                                <>
+                                                    <div className="space-y-2 mb-4 max-h-48 overflow-y-auto">
+                                                        {PERSONAL_TAGS.map(cc => (
+                                                            <div key={cc} className="flex justify-between items-center bg-slate-900 px-2.5 py-1.5 rounded text-xs">
+                                                                <span>{cc}</span>
+                                                                <span className="text-[10px] text-slate-500">fijo</span>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                    <p className="text-[10px] text-slate-500 italic">Los 5 centros de costo de Personal son fijos y no se pueden modificar.</p>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <div className="space-y-2 mb-4 max-h-48 overflow-y-auto">
+                                                        {(activeCostCenters || []).map(cc => (
+                                                            <div key={cc} className="flex justify-between items-center bg-slate-900 px-2.5 py-1.5 rounded text-xs"><span>{cc}</span><button onClick={() => removeCostCenter(cc)} className="text-rose-400 font-bold px-1.5 hover:text-rose-300">✕</button></div>
+                                                        ))}
+                                                    </div>
+                                                    <div className="flex gap-2">
+                                                        <input type="text" placeholder="Nuevo centro..." value={newCostCenter} onChange={e => setNewCostCenter(e.target.value)} className="w-full bg-slate-900 border border-slate-800 p-1.5 rounded text-xs" />
+                                                        <button onClick={addCostCenter} className="bg-blue-600 text-white px-3 py-1 rounded text-xs font-bold">+</button>
+                                                    </div>
+                                                </>
+                                            )}
                                         </div>
                                     </div>
                                 </div>
